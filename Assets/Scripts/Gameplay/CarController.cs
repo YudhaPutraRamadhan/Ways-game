@@ -68,8 +68,7 @@ namespace TrafficChaos.Gameplay
         private SpriteRenderer _leftSirenRenderer;
         private SpriteRenderer _rightSirenRenderer;
         private Transform _visualPivot;
-        private float _overtakeVisualTimer;
-        private readonly HashSet<Collider2D> _ignoredOvertakeColliders = new HashSet<Collider2D>();
+        private readonly List<Collider2D> _ignoredOvertakeColliders = new List<Collider2D>();
 
         public VehicleType Type => _vehicleType;
         public float MoveSpeed => _moveSpeed;
@@ -119,6 +118,7 @@ namespace TrafficChaos.Gameplay
 
         private void OnDisable()
         {
+            RestoreAllOvertakeCollisions();
             StopAllCoroutines();
             _patienceCoroutine = null;
             _signalCoroutine = null;
@@ -203,13 +203,17 @@ namespace TrafficChaos.Gameplay
             }
 
             float targetSpeed = _moveSpeed;
+            if (IsPriorityAmbulance)
+            {
+                CleanupPassedOvertakes();
+            }
+
             if (TryGetVehicleAhead(out CarController aheadCar, out float aheadDistance))
             {
                 if (IsPriorityAmbulance)
                 {
-                    // Ambulans menyalip kendaraan searah tanpa ikut antre
+                    // Ambulans hanya menyalip kendaraan searah lurus di lajur yang sama persis
                     IgnoreVehicleForOvertake(aheadCar.BodyCollider);
-                    _overtakeVisualTimer = 0.85f;
                 }
                 else
                 {
@@ -309,12 +313,22 @@ namespace TrafficChaos.Gameplay
                     }
 
                     CarController otherCar = hit.collider.GetComponent<CarController>();
-                    float minAlign = IsPriorityAmbulance ? 0.65f : 0.35f;
+                    float minAlign = IsPriorityAmbulance ? 0.88f : 0.35f;
                     if (otherCar != null && !otherCar.IsDisposed && Vector2.Dot(forward, otherCar.transform.right) > minAlign)
                     {
-                        if (IsPriorityAmbulance && _ignoredOvertakeColliders.Contains(hit.collider))
+                        if (IsPriorityAmbulance)
                         {
-                            continue;
+                            if (_ignoredOvertakeColliders.Contains(hit.collider))
+                            {
+                                continue;
+                            }
+
+                            // Pastikan kendaraan benar-benar sejajar di lajur yang sama (bukan lajur sebelah)
+                            float lateralOffset = Mathf.Abs(Vector2.Dot(side, (Vector2)otherCar.transform.position - _rb.position));
+                            if (lateralOffset > 0.30f)
+                            {
+                                continue;
+                            }
                         }
 
                         if (hit.distance < closestDistance)
@@ -506,6 +520,54 @@ namespace TrafficChaos.Gameplay
             Debug.Log($"[CarController] Ambulans menyalip {otherCollider.name}!");
         }
 
+        private void CleanupPassedOvertakes()
+        {
+            if (_bodyCollider == null || _ignoredOvertakeColliders.Count == 0)
+            {
+                return;
+            }
+
+            Vector2 forward = transform.right;
+            for (int i = _ignoredOvertakeColliders.Count - 1; i >= 0; i--)
+            {
+                Collider2D col = _ignoredOvertakeColliders[i];
+                if (col == null || !col.enabled)
+                {
+                    _ignoredOvertakeColliders.RemoveAt(i);
+                    continue;
+                }
+
+                Vector2 toOther = (Vector2)col.transform.position - _rb.position;
+                float forwardDot = Vector2.Dot(forward, toOther);
+                // Pulihkan collision hanya setelah seluruh bodi Truk/Mobil benar-benar terlewati di belakang (-1.35 unit)
+                if (forwardDot < -1.35f || toOther.sqrMagnitude > 4.0f)
+                {
+                    Physics2D.IgnoreCollision(_bodyCollider, col, false);
+                    _ignoredOvertakeColliders.RemoveAt(i);
+                }
+            }
+        }
+
+        private void RestoreAllOvertakeCollisions()
+        {
+            if (_bodyCollider == null)
+            {
+                _ignoredOvertakeColliders.Clear();
+                return;
+            }
+
+            for (int i = _ignoredOvertakeColliders.Count - 1; i >= 0; i--)
+            {
+                Collider2D col = _ignoredOvertakeColliders[i];
+                if (col != null)
+                {
+                    Physics2D.IgnoreCollision(_bodyCollider, col, false);
+                }
+            }
+
+            _ignoredOvertakeColliders.Clear();
+        }
+
         private void UpdateOvertakeVisualOffset()
         {
             if (_visualPivot == null)
@@ -513,13 +575,18 @@ namespace TrafficChaos.Gameplay
                 return;
             }
 
-            float targetOffsetY = 0f;
-            if (_overtakeVisualTimer > 0f)
+            bool isPassingVehicle = false;
+            for (int i = 0; i < _ignoredOvertakeColliders.Count; i++)
             {
-                _overtakeVisualTimer -= Time.fixedDeltaTime;
-                targetOffsetY = -0.42f;
+                Collider2D col = _ignoredOvertakeColliders[i];
+                if (col != null && Vector2.Distance(col.transform.position, _rb.position) < 1.65f)
+                {
+                    isPassingVehicle = true;
+                    break;
+                }
             }
 
+            float targetOffsetY = isPassingVehicle ? -0.36f : 0f;
             Vector3 localPos = _visualPivot.localPosition;
             localPos.y = Mathf.MoveTowards(localPos.y, targetOffsetY, 3.2f * Time.fixedDeltaTime);
             _visualPivot.localPosition = localPos;
